@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>68.0</apiVersion>
+    <isExposed>true</isExposed>
+    <masterLabel>Dealer Contracts &amp; Installments</masterLabel>
+    <description>Financing Contracts and their Installments of the current Dealer in one sortable, filterable, infinitely scrolling table.</description>
+    <targets>
+        <target>lightning__RecordPage</target>
+    </targets>
+    <targetConfigs>
+        <targetConfig targets="lightning__RecordPage">
+            <objects>
+                <object>Dealer__c</object>
+            </objects>
+            <property name="pageSize" type="Integer" default="50" min="10" max="200" label="Rows per page" description="Rows fetched per server call while scrolling." />
+            <property name="tableHeight" type="Integer" default="480" min="250" max="1200" label="Table height (px)" />
+        </targetConfig>
+    </targetConfigs>
+</LightningComponentBundle>

@@ -1,0 +1,70 @@
+<template>
+    <lightning-card title="Contracts & Installments" icon-name="standard:contract">
+        <lightning-button-icon
+            slot="actions"
+            icon-name="utility:refresh"
+            alternative-text="Refresh"
+            title="Refresh"
+            onclick={handleRefresh}
+        ></lightning-button-icon>
+
+        <div class="slds-p-horizontal_medium">
+            <div class="slds-grid slds-wrap slds-gutters_small slds-grid_vertical-align-end">
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-4">
+                    <lightning-combobox
+                        name="type"
+                        label="Record Type"
+                        value={typeFilter}
+                        options={typeOptions}
+                        onchange={handleTypeChange}
+                    ></lightning-combobox>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-4">
+                    <lightning-combobox
+                        name="status"
+                        label="Status"
+                        value={statusFilter}
+                        options={statusOptions}
+                        onchange={handleStatusChange}
+                    ></lightning-combobox>
+                </div>
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_2-of-4 slds-text-align_right">
+                    <p class="slds-text-body_small slds-text-color_weak slds-p-vertical_x-small">{summary}</p>
+                </div>
+            </div>
+        </div>
+
+        <template lwc:if={error}>
+            <div class="slds-p-around_medium">
+                <div class="slds-notify slds-notify_alert slds-alert_error" role="alert">
+                    <span class="slds-assistive-text">Error</span>
+                    <h2>{error}</h2>
+                </div>
+            </div>
+        </template>
+
+        <div class="slds-m-top_small table-wrapper" style={tableStyle}>
+            <lightning-datatable
+                key-field="recordId"
+                data={rows}
+                columns={columns}
+                hide-checkbox-column
+                show-row-number-column
+                default-sort-direction="asc"
+                sorted-by={sortedBy}
+                sorted-direction={sortDirection}
+                onsort={handleSort}
+                enable-infinite-loading={hasMore}
+                load-more-offset="20"
+                is-loading={isLoading}
+                onloadmore={handleLoadMore}
+            ></lightning-datatable>
+        </div>
+
+        <template lwc:if={isEmpty}>
+            <div class="slds-p-around_medium slds-text-align_center slds-text-color_weak">
+                No contracts or installments match the selected filters.
+            </div>
+        </template>
+    </lightning-card>
+</template>
