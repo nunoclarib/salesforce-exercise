@@ -13,7 +13,7 @@
  * rows regardless of how many records the dealer has.
  *
  * Total ordering used for both the SOQL and the in-memory merge:
- *   1. sort value (Name or Date), ASC/DESC, NULLS LAST
+ *   1. sort value (Name or Date), ASC/DESC (both dates are required fields)
  *   2. record type rank (contracts before installments)
  *   3. Id ASC (only compared inside the same object)
  */
@@ -39,7 +39,7 @@ public with sharing class DealerPortfolioController {
             'Financing_Contract__c',
             'Start_Date__c',
             'Dealer__c',
-            'Id, Name, Status__c, Start_Date__c, Amount__c, Contract_Type__c, Vehicle__c, Dealer__c, Dealer__r.Name'
+            'Id, Name, Status__c, Start_Date__c, Amount__c, Total_Paid__c, Overdue_Installments__c, Contract_Type__c, Vehicle__c, Dealer__c, Dealer__r.Name'
         ),
         new Source(
             TYPE_INSTALLMENT,
@@ -47,7 +47,7 @@ public with sharing class DealerPortfolioController {
             'Installment__c',
             'Due_Date__c',
             'Dealer__c',
-            'Id, Name, Status__c, Due_Date__c, Amount__c, Contract__c, Contract__r.Name, Contract__r.Vehicle__c'
+            'Id, Name, Status__c, Due_Date__c, Amount__c, Contract__c, Contract__r.Name, Contract__r.Contract_Type__c, Contract__r.Vehicle__c'
         )
     };
 
@@ -62,6 +62,7 @@ public with sharing class DealerPortfolioController {
      * @param statusFilter  'ALL' or '<TYPE>:<Status__c value>' (statuses differ per object)
      * @param cursor        opaque value returned as nextCursor by the previous page, null for page 1
      * @param pageSize      rows per page (1..200)
+     * @param contractId    optional Financing_Contract__c: only that contract's installments
      */
     @AuraEnabled
     public static PageResult getPage(
@@ -71,17 +72,23 @@ public with sharing class DealerPortfolioController {
         String typeFilter,
         String statusFilter,
         String cursor,
-        Integer pageSize
+        Integer pageSize,
+        Id contractId
     ) {
-        PageQuery q = new PageQuery(dealerId, sortBy, sortDirection, typeFilter, statusFilter, pageSize);
+        PageQuery q = new PageQuery(dealerId, sortBy, sortDirection, typeFilter, statusFilter, pageSize, contractId);
         PageCursor after = String.isBlank(cursor) ? null : (PageCursor) JSON.deserialize(cursor, PageCursor.class);
 
         try {
-            List<List<Item>> perSource = new List<List<Item>>();
+            List<Item> contracts = new List<Item>();
+            List<Item> installments = new List<Item>();
             for (Source s : q.activeSources()) {
-                perSource.add(fetch(s, q, after));
+                if (s.typeKey == TYPE_CONTRACT) {
+                    contracts = fetch(s, q, after);
+                } else {
+                    installments = fetch(s, q, after);
+                }
             }
-            return mergePage(perSource, q);
+            return mergePage(contracts, installments, q);
         } catch (QueryException e) {
             throw newAuraException(e.getMessage());
         }
@@ -93,8 +100,8 @@ public with sharing class DealerPortfolioController {
      * delayed by counting large tables.
      */
     @AuraEnabled
-    public static Counts getCounts(Id dealerId, String typeFilter, String statusFilter) {
-        PageQuery q = new PageQuery(dealerId, SORT_NAME, 'asc', typeFilter, statusFilter, DEFAULT_PAGE_SIZE);
+    public static Counts getCounts(Id dealerId, String typeFilter, String statusFilter, Id contractId) {
+        PageQuery q = new PageQuery(dealerId, SORT_NAME, 'asc', typeFilter, statusFilter, DEFAULT_PAGE_SIZE, contractId);
         Counts result = new Counts();
         result.cap = countCap;
         try {
@@ -137,11 +144,7 @@ public with sharing class DealerPortfolioController {
         List<String> filters = q.baseFilters(s, binds);
 
         if (after != null) {
-            String keyset = keysetCondition(s, sortField, q, after, binds);
-            if (keyset == null) {
-                return new List<Item>(); // nothing of this object can follow the cursor
-            }
-            filters.add(keyset);
+            filters.add(keysetCondition(s, sortField, q, after, binds));
         }
 
         String soql =
@@ -154,7 +157,7 @@ public with sharing class DealerPortfolioController {
             ' ORDER BY ' +
             sortField +
             (q.ascending ? ' ASC' : ' DESC') +
-            ' NULLS LAST, Id ASC' +
+            ', Id ASC' +
             ' LIMIT ' +
             (q.pageSize + 1);
 
@@ -165,82 +168,48 @@ public with sharing class DealerPortfolioController {
         return items;
     }
 
-    /**
-     * WHERE clause that returns only rows strictly after the cursor in the
-     * total ordering. Returns null when no row of this object can follow it.
-     */
+    /** WHERE clause that returns only rows strictly after the cursor in the total ordering. */
     @TestVisible
     private static String keysetCondition(Source s, String sortField, PageQuery q, PageCursor after, Map<String, Object> binds) {
-        // How rows of this object with the SAME sort value as the cursor compare to it:
-        //   lower rank  -> they came before the cursor  (exclude)
-        //   same rank   -> only those with a greater Id
-        //   higher rank -> they all come after it       (include)
-        String tie;
-        if (s.rank == after.rank) {
-            binds.put('cursorId', after.recordId);
-            tie = 'Id > :cursorId';
-        } else if (s.rank > after.rank) {
-            tie = '';
-        }
-
-        if (after.isNull) {
-            // PageCursor sits in the NULLS LAST tail: only null-valued rows can follow.
-            if (tie == null) {
-                return null;
-            }
-            return '(' + sortField + ' = null' + (String.isEmpty(tie) ? '' : ' AND ' + tie) + ')';
-        }
-
         binds.put('cursorValue', q.byDate ? (Object) Date.valueOf(after.value) : (Object) after.value);
-        List<String> parts = new List<String>{
-            sortField + (q.ascending ? ' > ' : ' < ') + ':cursorValue',
-            sortField + ' = null'
-        };
-        if (tie != null) {
-            parts.add(
-                String.isEmpty(tie)
-                    ? sortField + ' = :cursorValue'
-                    : '(' + sortField + ' = :cursorValue AND ' + tie + ')'
-            );
+        String op = q.ascending ? ' > ' : ' < ';
+
+        // Rows of this object with the SAME sort value as the cursor:
+        if (s.rank < after.rank) {
+            // ...came before it (lower rank sorts first): only strictly later values
+            return sortField + op + ':cursorValue';
         }
-        return '(' + String.join(parts, ' OR ') + ')';
+        if (s.rank > after.rank) {
+            // ...all come after it: equal values included
+            return sortField + (q.ascending ? ' >= ' : ' <= ') + ':cursorValue';
+        }
+        // ...same object: tie broken by Id
+        binds.put('cursorId', after.recordId);
+        return '(' + sortField + op + ':cursorValue OR (' + sortField + ' = :cursorValue AND Id > :cursorId))';
     }
 
     // ---------------------------------------------------------------- merge
 
-    /** K-way merge of the per-object lists (each already sorted by SOQL). */
-    private static PageResult mergePage(List<List<Item>> perSource, PageQuery q) {
-        List<Integer> heads = new List<Integer>();
-        Integer total = 0;
-        for (List<Item> l : perSource) {
-            heads.add(0);
-            total += l.size();
-        }
-
+    /**
+     * Two-way merge of the contract and installment lists (each already sorted
+     * by SOQL), like the merge step of merge sort. Takes up to pageSize rows.
+     */
+    private static PageResult mergePage(List<Item> contracts, List<Item> installments, PageQuery q) {
         PageResult result = new PageResult();
+        Integer i = 0;
+        Integer j = 0;
         Item last;
-        while (result.rows.size() < q.pageSize) {
-            Integer pick = -1;
-            for (Integer i = 0; i < perSource.size(); i++) {
-                if (heads[i] < perSource[i].size()) {
-                    if (pick == -1 || compare(perSource[i][heads[i]], perSource[pick][heads[pick]], q) < 0) {
-                        pick = i;
-                    }
-                }
-            }
-            if (pick == -1) {
-                break;
-            }
-            last = perSource[pick][heads[pick]];
-            heads[pick]++;
+        while (result.rows.size() < q.pageSize && (i < contracts.size() || j < installments.size())) {
+            Boolean takeContract =
+                j >= installments.size() || (i < contracts.size() && compare(contracts[i], installments[j], q) < 0);
+            last = takeContract ? contracts[i++] : installments[j++];
             result.rows.add(last.row);
         }
 
-        result.hasMore = total > result.rows.size();
-        if (result.hasMore && last != null) {
+        result.hasMore = i < contracts.size() || j < installments.size();
+        if (result.hasMore) {
             PageCursor c = new PageCursor();
-            c.isNull = last.sortValue == null;
-            c.value = c.isNull ? null : String.valueOf(last.sortValue);
+            c.value = String.valueOf(last.sortValue);
             c.rank = last.rank;
             c.recordId = last.row.recordId;
             result.nextCursor = JSON.serialize(c);
@@ -251,24 +220,18 @@ public with sharing class DealerPortfolioController {
     /** Same ordering as the SOQL ORDER BY (text compared case-insensitively, like SOQL). */
     @TestVisible
     private static Integer compare(Item a, Item b, PageQuery q) {
-        if (a.sortValue == null || b.sortValue == null) {
-            if (a.sortValue != b.sortValue) {
-                return a.sortValue == null ? 1 : -1; // NULLS LAST in both directions
-            }
+        Integer c;
+        if (q.byDate) {
+            Date da = (Date) a.sortValue;
+            Date db = (Date) b.sortValue;
+            c = da == db ? 0 : (da < db ? -1 : 1);
         } else {
-            Integer c;
-            if (q.byDate) {
-                Date da = (Date) a.sortValue;
-                Date db = (Date) b.sortValue;
-                c = da == db ? 0 : (da < db ? -1 : 1);
-            } else {
-                c = ((String) a.sortValue).toLowerCase().compareTo(((String) b.sortValue).toLowerCase());
-            }
-            if (c != 0) {
-                return q.ascending ? c : -c;
-            }
+            c = ((String) a.sortValue).toLowerCase().compareTo(((String) b.sortValue).toLowerCase());
         }
-        return a.rank - b.rank;
+        if (c != 0) {
+            return q.ascending ? c : -c;
+        }
+        return a.rank - b.rank; // contracts before installments on equal values
     }
 
     // ------------------------------------------------------------- mapping
@@ -289,7 +252,10 @@ public with sharing class DealerPortfolioController {
             r.parentId = c.Dealer__c;
             r.parentName = c.Dealer__r?.Name;
             r.parentType = 'Dealer';
-            r.details = joinNonBlank(new List<String>{ c.Contract_Type__c, c.Vehicle__c });
+            r.contractType = c.Contract_Type__c;
+            r.totalPaid = c.Total_Paid__c; // roll-up: sum of Paid installments
+            r.overdueInstallments = c.Overdue_Installments__c?.intValue(); // roll-up: count of Overdue
+            r.vehicle = c.Vehicle__c;
         } else {
             Installment__c i = (Installment__c) rec;
             r.recordType = 'Installment';
@@ -297,20 +263,12 @@ public with sharing class DealerPortfolioController {
             r.dateLabel = 'Due Date';
             r.parentId = i.Contract__c;
             r.parentName = i.Contract__r?.Name;
-            r.parentType = 'Financing Contract';
-            r.details = i.Contract__r?.Vehicle__c;
+            r.parentType = 'Contract';
+            // an installment shows the type and vehicle of its parent contract
+            r.contractType = i.Contract__r?.Contract_Type__c;
+            r.vehicle = i.Contract__r?.Vehicle__c;
         }
         return r;
-    }
-
-    private static String joinNonBlank(List<String> values) {
-        List<String> kept = new List<String>();
-        for (String v : values) {
-            if (String.isNotBlank(v)) {
-                kept.add(v);
-            }
-        }
-        return String.join(kept, ' · ');
     }
 
     private static void addOptions(
@@ -344,8 +302,17 @@ public with sharing class DealerPortfolioController {
         String statusType;
         String statusValue;
         Integer pageSize;
+        Id contractId;
 
-        PageQuery(Id dealerId, String sortBy, String sortDirection, String typeFilter, String statusFilter, Integer pageSize) {
+        PageQuery(
+            Id dealerId,
+            String sortBy,
+            String sortDirection,
+            String typeFilter,
+            String statusFilter,
+            Integer pageSize,
+            Id contractId
+        ) {
             if (dealerId == null || dealerId.getSobjectType() != Dealer__c.SObjectType) {
                 throw newAuraException('A valid Dealer Id is required.');
             }
@@ -361,6 +328,10 @@ public with sharing class DealerPortfolioController {
                 this.statusValue = statusFilter.substringAfter(':');
             }
             this.pageSize = (pageSize == null || pageSize < 1) ? DEFAULT_PAGE_SIZE : Math.min(pageSize, MAX_PAGE_SIZE);
+            if (contractId != null && contractId.getSobjectType() != Financing_Contract__c.SObjectType) {
+                throw newAuraException('A valid Financing Contract Id is required.');
+            }
+            this.contractId = contractId;
         }
 
         /** Objects that can contribute rows under the current filters. */
@@ -369,7 +340,9 @@ public with sharing class DealerPortfolioController {
             for (Source s : SOURCES) {
                 Boolean typeOk = typeFilter == TYPE_ALL || typeFilter == s.typeKey;
                 Boolean statusOk = statusType == null || statusType == s.typeKey;
-                if (typeOk && statusOk) {
+                // a contract filter lists that contract's installments only
+                Boolean contractOk = contractId == null || s.typeKey == TYPE_INSTALLMENT;
+                if (typeOk && statusOk && contractOk) {
                     result.add(s);
                 }
             }
@@ -386,6 +359,11 @@ public with sharing class DealerPortfolioController {
             if (statusValue != null) {
                 binds.put('statusValue', statusValue);
                 filters.add('Status__c = :statusValue');
+            }
+            if (contractId != null && s.typeKey == TYPE_INSTALLMENT) {
+                // master-detail: indexed and very selective
+                binds.put('contractId', contractId);
+                filters.add('Contract__c = :contractId');
             }
             return filters;
         }
@@ -425,7 +403,6 @@ public with sharing class DealerPortfolioController {
 
     public class PageCursor {
         public String value;
-        public Boolean isNull;
         public Integer rank;
         public Id recordId;
     }
@@ -454,7 +431,13 @@ public with sharing class DealerPortfolioController {
         @AuraEnabled
         public String parentType;
         @AuraEnabled
-        public String details;
+        public String contractType;
+        @AuraEnabled
+        public Decimal totalPaid;
+        @AuraEnabled
+        public Integer overdueInstallments;
+        @AuraEnabled
+        public String vehicle;
     }
 
     public class PageResult {

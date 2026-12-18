@@ -62,6 +62,17 @@ private class DealerPortfolioControllerTest {
         String statusFilter,
         Integer pageSize
     ) {
+        return readAll(sortBy, direction, typeFilter, statusFilter, pageSize, null);
+    }
+
+    private static List<DealerPortfolioController.Row> readAll(
+        String sortBy,
+        String direction,
+        String typeFilter,
+        String statusFilter,
+        Integer pageSize,
+        Id contractId
+    ) {
         List<DealerPortfolioController.Row> all = new List<DealerPortfolioController.Row>();
         String cursor;
         Integer guard = 0;
@@ -73,7 +84,8 @@ private class DealerPortfolioControllerTest {
                 typeFilter,
                 statusFilter,
                 cursor,
-                pageSize
+                pageSize,
+                contractId
             );
             Assert.isTrue(page.rows.size() <= pageSize, 'page must not exceed pageSize');
             all.addAll(page.rows);
@@ -93,18 +105,10 @@ private class DealerPortfolioControllerTest {
     }
 
     private static void assertDateOrder(List<DealerPortfolioController.Row> rows, Boolean ascending) {
-        Boolean seenNull = false;
         for (Integer i = 1; i < rows.size(); i++) {
             Date prev = rows[i - 1].recordDate;
             Date curr = rows[i].recordDate;
-            if (prev == null) {
-                seenNull = true;
-            }
-            if (seenNull) {
-                Assert.isNull(curr, 'nulls must be last');
-            } else if (curr != null) {
-                Assert.isTrue(ascending ? prev <= curr : prev >= curr, 'date order');
-            }
+            Assert.isTrue(ascending ? prev <= curr : prev >= curr, 'date order');
         }
     }
 
@@ -141,21 +145,6 @@ private class DealerPortfolioControllerTest {
     }
 
     @IsTest
-    static void cursorInNullTailOnlyReturnsLaterNullRows() {
-        // Dates are required in this org, but the keyset logic still supports NULLS LAST.
-        DealerPortfolioController.PageCursor c = new DealerPortfolioController.PageCursor();
-        c.isNull = true;
-        c.rank = 0;
-        c.recordId = [SELECT Id FROM Financing_Contract__c ORDER BY Id DESC LIMIT 1].Id;
-        Test.startTest();
-        DealerPortfolioController.PageResult page = DealerPortfolioController.getPage(
-            dealerId(), 'date', 'asc', 'ALL', 'ALL', JSON.serialize(c), 10);
-        Test.stopTest();
-        Assert.areEqual(0, page.rows.size());
-        Assert.isFalse(page.hasMore);
-    }
-
-    @IsTest
     static void exposesTypeAndParent() {
         Test.startTest();
         List<DealerPortfolioController.Row> rows = readAll('date', 'asc', 'ALL', 'ALL', 50);
@@ -166,6 +155,8 @@ private class DealerPortfolioControllerTest {
             if (r.typeKey == DealerPortfolioController.TYPE_CONTRACT) {
                 Assert.areEqual(dealer, r.parentId, 'contract parent is the dealer');
                 Assert.areEqual('Dealer', r.parentType);
+                Assert.areEqual(100, r.totalPaid, 'one Paid installment of 100 per contract');
+                Assert.areEqual(0, r.overdueInstallments);
             } else {
                 Assert.areEqual(Financing_Contract__c.SObjectType, r.parentId.getSobjectType(), 'installment parent is a contract');
                 Assert.isNotNull(r.parentName);
@@ -179,7 +170,7 @@ private class DealerPortfolioControllerTest {
         List<DealerPortfolioController.Row> contracts = readAll('name', 'asc', 'CONTRACT', 'ALL', 50);
         List<DealerPortfolioController.Row> paid = readAll('name', 'asc', 'ALL', 'INSTALLMENT:Paid', 2);
         List<DealerPortfolioController.Row> none = readAll('name', 'asc', 'CONTRACT', 'INSTALLMENT:Paid', 50);
-        DealerPortfolioController.Counts counts = DealerPortfolioController.getCounts(dealerId(), 'ALL', 'CONTRACT:Active');
+        DealerPortfolioController.Counts counts = DealerPortfolioController.getCounts(dealerId(), 'ALL', 'CONTRACT:Active', null);
         Test.stopTest();
 
         Assert.areEqual(CONTRACT_COUNT, contracts.size());
@@ -197,7 +188,7 @@ private class DealerPortfolioControllerTest {
     static void countsAreCapped() {
         DealerPortfolioController.countCap = 5;
         Test.startTest();
-        DealerPortfolioController.Counts counts = DealerPortfolioController.getCounts(dealerId(), 'ALL', 'ALL');
+        DealerPortfolioController.Counts counts = DealerPortfolioController.getCounts(dealerId(), 'ALL', 'ALL', null);
         Test.stopTest();
 
         Assert.areEqual(5, counts.cap);
@@ -220,17 +211,43 @@ private class DealerPortfolioControllerTest {
     static void rejectsInvalidInput() {
         Id contractId = [SELECT Id FROM Financing_Contract__c LIMIT 1].Id;
         try {
-            DealerPortfolioController.getPage(contractId, 'name', 'asc', 'ALL', 'ALL', null, 10);
+            DealerPortfolioController.getPage(contractId, 'name', 'asc', 'ALL', 'ALL', null, 10, null);
             Assert.fail('a non-dealer id must be rejected');
         } catch (AuraHandledException e) {
             Assert.isTrue(e.getMessage().contains('Dealer'));
         }
         try {
-            DealerPortfolioController.getPage(dealerId(), 'name', 'asc', 'BOGUS', 'ALL', null, 10);
+            DealerPortfolioController.getPage(dealerId(), 'name', 'asc', 'BOGUS', 'ALL', null, 10, null);
             Assert.fail('an unknown type filter must be rejected');
         } catch (AuraHandledException e) {
             Assert.isTrue(e.getMessage().contains('BOGUS'));
         }
+        try {
+            DealerPortfolioController.getPage(dealerId(), 'name', 'asc', 'INSTALLMENT', 'ALL', null, 10, dealerId());
+            Assert.fail('a non-contract id in the contract filter must be rejected');
+        } catch (AuraHandledException e) {
+            Assert.isTrue(e.getMessage().contains('Financing Contract'));
+        }
+    }
+
+    @IsTest
+    static void filtersInstallmentsByContract() {
+        Financing_Contract__c contract = [
+            SELECT Id FROM Financing_Contract__c WHERE Dealer__c = :dealerId() ORDER BY Name LIMIT 1
+        ];
+        Test.startTest();
+        // the contract filter ignores the record type: it always lists installments only
+        List<DealerPortfolioController.Row> rows = readAll('date', 'asc', 'ALL', 'ALL', 2, contract.Id);
+        DealerPortfolioController.Counts counts = DealerPortfolioController.getCounts(dealerId(), 'INSTALLMENT', 'ALL', contract.Id);
+        Test.stopTest();
+
+        Assert.areEqual(INSTALLMENTS_PER_CONTRACT, rows.size());
+        for (DealerPortfolioController.Row r : rows) {
+            Assert.areEqual(DealerPortfolioController.TYPE_INSTALLMENT, r.typeKey);
+            Assert.areEqual(contract.Id, r.parentId);
+        }
+        Assert.areEqual(0, counts.contracts);
+        Assert.areEqual(INSTALLMENTS_PER_CONTRACT, counts.installments);
     }
 
     @IsTest

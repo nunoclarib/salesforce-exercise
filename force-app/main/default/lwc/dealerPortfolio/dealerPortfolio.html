@@ -28,7 +28,21 @@
                         onchange={handleStatusChange}
                     ></lightning-combobox>
                 </div>
-                <div class="slds-col slds-size_1-of-1 slds-medium-size_2-of-4 slds-text-align_right">
+                <template lwc:if={showContractPicker}>
+                    <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-4">
+                        <lightning-record-picker
+                            label="Contract"
+                            placeholder="All contracts"
+                            object-api-name="Financing_Contract__c"
+                            value={contractId}
+                            filter={contractPickerFilter}
+                            display-info={contractDisplayInfo}
+                            matching-info={contractMatchingInfo}
+                            onchange={handleContractChange}
+                        ></lightning-record-picker>
+                    </div>
+                </template>
+                <div class="slds-col slds-text-align_right">
                     <p class="slds-text-body_small slds-text-color_weak slds-p-vertical_x-small">{summary}</p>
                 </div>
             </div>

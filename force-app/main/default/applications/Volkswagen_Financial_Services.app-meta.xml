@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomApplication xmlns="http://soap.sforce.com/2006/04/metadata">
+    <brand>
+        <headerColor>#004666</headerColor>
+        <logo>VFS_logo</logo>
+        <logoVersion>1</logoVersion>
+        <shouldOverrideOrgTheme>true</shouldOverrideOrgTheme>
+    </brand>
+    <formFactors>Small</formFactors>
+    <formFactors>Large</formFactors>
+    <isNavAutoTempTabsDisabled>false</isNavAutoTempTabsDisabled>
+    <isNavPersonalizationDisabled>false</isNavPersonalizationDisabled>
+    <isNavTabPersistenceDisabled>false</isNavTabPersistenceDisabled>
+    <isOmniPinnedViewEnabled>false</isOmniPinnedViewEnabled>
+    <label>Volkswagen Financial Services</label>
+    <navType>Standard</navType>
+    <tabs>Dealer__c</tabs>
+    <tabs>Financing_Contract__c</tabs>
+    <tabs>Installment__c</tabs>
+    <uiType>Lightning</uiType>
+    <utilityBar>Volkswagen_Financial_Services_UtilityBar</utilityBar>
+</CustomApplication>

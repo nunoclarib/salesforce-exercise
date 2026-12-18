@@ -50,8 +50,22 @@ const COLUMNS = [
         typeAttributes: { day: '2-digit', month: 'short', year: 'numeric' }
     },
     { label: 'Amount', fieldName: 'amount', type: 'currency', initialWidth: 130 },
-    { label: 'Details', fieldName: 'details', wrapText: false }
+    { label: 'Contract Type', fieldName: 'contractType', initialWidth: 130 },
+    { label: 'Vehicle', fieldName: 'vehicle' },
 ];
+
+/** Contract-only roll-ups: shown only when the table contains contracts alone. */
+const CONTRACT_COLUMNS = [
+    { label: 'Total Paid', fieldName: 'totalPaid', type: 'currency', initialWidth: 130 },
+    {
+        label: 'Overdue',
+        fieldName: 'overdueInstallments',
+        type: 'number',
+        initialWidth: 100,
+        cellAttributes: { class: { fieldName: 'overdueClass' } }
+    }
+];
+const AMOUNT_INDEX = COLUMNS.findIndex((c) => c.fieldName === 'amount');
 
 const STATUS_CLASSES = {
     Overdue: 'slds-text-color_error',
@@ -69,7 +83,6 @@ export default class DealerPortfolio extends LightningElement {
     @api pageSize = 50;
     @api tableHeight = 480;
 
-    columns = COLUMNS;
     rows = [];
     hasMore = false;
     isLoading = false;
@@ -80,6 +93,12 @@ export default class DealerPortfolio extends LightningElement {
     sortDirection = 'asc';
     typeFilter = ALL;
     statusFilter = ALL;
+    /** Optional Financing_Contract__c whose installments are listed (record type = Installments). */
+    contractId = null;
+
+    // lightning-record-picker: search this dealer's contracts by number or vehicle
+    contractDisplayInfo = { primaryField: 'Name', additionalFields: ['Vehicle__c'] };
+    contractMatchingInfo = { primaryField: { fieldPath: 'Name' }, additionalFields: [{ fieldPath: 'Vehicle__c' }] };
 
     allStatusOptions = [];
     cursor = null;
@@ -106,6 +125,29 @@ export default class DealerPortfolio extends LightningElement {
     }
 
     // ----------------------------------------------------------- getters
+
+    /** True when only contracts can be listed: record type Contract, or a contract status. */
+    get isContractsOnly() {
+        return this.typeFilter === CONTRACT || this.statusFilter.startsWith(`${CONTRACT}:`);
+    }
+
+    get columns() {
+        if (!this.isContractsOnly) {
+            return COLUMNS;
+        }
+        // insert the roll-up columns right after Amount
+        return [...COLUMNS.slice(0, AMOUNT_INDEX + 1), ...CONTRACT_COLUMNS, ...COLUMNS.slice(AMOUNT_INDEX + 1)];
+    }
+
+    get showContractPicker() {
+        return this.typeFilter === INSTALLMENT;
+    }
+
+    get contractPickerFilter() {
+        return {
+            criteria: [{ fieldPath: 'Dealer__c', operator: 'eq', value: this.recordId }]
+        };
+    }
 
     get statusOptions() {
         const visible = this.allStatusOptions.filter((o) => this.typeFilter === ALL || o.typeKey === this.typeFilter);
@@ -141,6 +183,15 @@ export default class DealerPortfolio extends LightningElement {
         if (this.typeFilter !== ALL && !this.statusFilter.startsWith(`${this.typeFilter}:`)) {
             this.statusFilter = ALL;
         }
+        // the contract picker only exists for installments
+        if (this.typeFilter !== INSTALLMENT) {
+            this.contractId = null;
+        }
+        this.reset();
+    }
+
+    handleContractChange(event) {
+        this.contractId = event.detail.recordId || null;
         this.reset();
     }
 
@@ -194,6 +245,7 @@ export default class DealerPortfolio extends LightningElement {
                 sortDirection: this.sortDirection,
                 typeFilter: this.typeFilter,
                 statusFilter: this.statusFilter,
+                contractId: this.contractId,
                 cursor: this.cursor,
                 pageSize: this.pageSize
             });
@@ -221,7 +273,8 @@ export default class DealerPortfolio extends LightningElement {
             const counts = await getCounts({
                 dealerId: this.recordId,
                 typeFilter: this.typeFilter,
-                statusFilter: this.statusFilter
+                statusFilter: this.statusFilter,
+                contractId: this.contractId
             });
             if (generation === this.generation) {
                 this.counts = counts;
@@ -241,7 +294,8 @@ function toTableRow(row) {
         recordUrl: `/${row.recordId}`,
         parentUrl: row.parentId ? `/${row.parentId}` : null,
         parentLabel: row.parentName ? `${row.parentType}: ${row.parentName}` : null,
-        statusClass: STATUS_CLASSES[row.status] || ''
+        statusClass: STATUS_CLASSES[row.status] || '',
+        overdueClass: row.overdueInstallments > 0 ? 'slds-text-color_error slds-text-title_bold' : ''
     };
 }
 

@@ -10,17 +10,18 @@
 // product under ~9,000 and run the script several times for larger volumes
 // (or use Bulk API / Data Loader for a real 20k / 100k load).
 
-final String DEALER_CODE = 'DLR-0002'; // Dealer__c.Dealer_Code__c (auto-number)
-final String NEW_DEALER_NAME = 'Lisboa Auto Center'; // used only if DEALER_CODE does not exist yet
-final String NEW_DEALER_CITY = 'Lisboa';
+// The dealer is found by NAME, not by Dealer_Code__c: the code is an auto-number,
+// so it differs between orgs (DLR-0001 in a fresh org). The dealer is created on the
+// first run and reused on later runs.
+final String DEALER_NAME = 'Lisboa Auto Center';
+final String DEALER_CITY = 'Lisboa';
 final Integer CONTRACT_COUNT = 100;
 final Integer INSTALLMENTS_PER_CONTRACT = 12;
 
-List<Dealer__c> found = [SELECT Id, Name, Dealer_Code__c FROM Dealer__c WHERE Dealer_Code__c = :DEALER_CODE LIMIT 1];
+List<Dealer__c> found = [SELECT Id, Name, Dealer_Code__c FROM Dealer__c WHERE Name = :DEALER_NAME ORDER BY CreatedDate LIMIT 1];
 Dealer__c dealer;
 if (found.isEmpty()) {
-    // Dealer_Code__c is an auto-number: the new dealer gets the next free code
-    dealer = new Dealer__c(Name = NEW_DEALER_NAME, City__c = NEW_DEALER_CITY);
+    dealer = new Dealer__c(Name = DEALER_NAME, City__c = DEALER_CITY);
     insert dealer;
     dealer = [SELECT Id, Name, Dealer_Code__c FROM Dealer__c WHERE Id = :dealer.Id];
 } else {
